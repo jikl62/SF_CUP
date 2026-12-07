@@ -40,6 +40,10 @@ class Grid:
     charger_queues: dict[Coord, tuple[Coord, ...]] = field(default_factory=dict)
     card_for_drop: dict[str, str] = field(default_factory=dict)
 
+    cards: dict[str, Coord] = field(default_factory=dict)
+    charger_exits: dict[Coord, tuple[Coord, ...]] = field(default_factory=dict)
+    charger_ids: dict[Coord, str] = field(default_factory=dict)
+
     def free(self, pos: Coord) -> bool:
         x, y = pos
         return 0 <= x < self.width and 0 <= y < self.height and pos not in self.blocked

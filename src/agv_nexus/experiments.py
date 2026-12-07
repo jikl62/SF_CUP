@@ -16,6 +16,7 @@ from .engine import Simulation
 from .scenario_io import load_scenario
 from .scenarios import benchmark, with_fleet
 from .validation import validate_trace
+from .web_replay import save_compact_replay
 
 ROOT = Path(__file__).resolve().parents[2]
 ALGORITHMS = ('astar', 'sta', 'whca', 'cdtr')
@@ -42,6 +43,14 @@ def write_csv(path, rows):
 
 
 def replay_header(scene, summary):
+    pickup_ids = {pos: station for station, pos in scene.grid.pickups.items()}
+    dropoff_ids = {pos: station for station, pos in scene.grid.dropoffs.items()}
+    tasks = []
+    for task in scene.tasks:
+        pickup = pickup_ids.get(task.pickup)
+        dropoff = dropoff_ids.get(task.dropoff)
+        tasks.append({**asdict(task), 'deadline': task.deadline, 'pickup_id': pickup,
+                      'dropoff_id': dropoff, 'card_id': scene.grid.card_for_drop.get(dropoff)})
     return {
         'schema': 'sf-agv-nexus/2',
         'scenario': scene.name, 'source': scene.source, 'duration': scene.duration,
@@ -51,9 +60,14 @@ def replay_header(scene, summary):
             'dropoffs': scene.grid.dropoffs, 'chargers': scene.grid.chargers,
             'charger_queues': {f'{x},{y}': queue for (x, y), queue in scene.grid.charger_queues.items()},
             'card_for_drop': scene.grid.card_for_drop,
+            **({'cards': scene.grid.cards} if scene.grid.cards else {}),
+            **({'charger_exits': {f'{x},{y}': exits for (x, y), exits in scene.grid.charger_exits.items()}}
+               if scene.grid.charger_exits else {}),
         },
-        'tasks': [{**asdict(task), 'deadline': task.deadline} for task in scene.tasks],
+        'tasks': tasks,
         'metrics': summary,
+        **({'map_labels': {'charger_ids': {f'{x},{y}': name for (x, y), name in scene.grid.charger_ids.items()}}}
+           if scene.grid.charger_ids else {}),
     }
 
 
@@ -63,7 +77,10 @@ def iter_frames(path):
             yield json.loads(line)
 
 
-def save_replay(path, scene, summary, trace):
+def save_replay(path, scene, summary, trace, *, compact=False):
+    if compact:
+        save_compact_replay(path, replay_header(scene, summary), iter_frames(trace))
+        return
     temporary = path.with_name(path.name + '.tmp')
     with temporary.open('w', encoding='utf-8') as stream:
         header = json.dumps(replay_header(scene, summary), ensure_ascii=False)
@@ -77,7 +94,7 @@ def save_replay(path, scene, summary, trace):
 
 
 def run_experiment(scene, algorithm, output, *, ablation='full', horizon=24, replay=False,
-                   save_trace=True, seed=None, diagnostics=False, coordination=True):
+                   save_trace=True, seed=None, diagnostics=False, coordination=True, compact_replay=False):
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output) as staging:
         trace = Path(staging) / 'trajectory.jsonl.gz'
@@ -91,7 +108,7 @@ def run_experiment(scene, algorithm, output, *, ablation='full', horizon=24, rep
         summary = summarize(sim, report)
         summary['seed'] = seed
         if replay:
-            save_replay(output / 'replay.json', scene, summary, trace)
+            save_replay(output / 'replay.json', scene, summary, trace, compact=compact_replay)
         if save_trace:
             trace.replace(output / trace.name)
 
@@ -198,6 +215,10 @@ def build_parser():
             child.add_argument('--kind', choices=('omni', 'diff', 'mixed'), default='omni')
             child.add_argument('--stress', choices=('none', 'burst', 'fault', 'closure', 'slow', 'combined'), default='none')
             child.add_argument('--replay', action='store_true')
+            child.add_argument('--compact-replay', action='store_true', help='导出紧凑格式网页回放')
+            child.add_argument('--fleet-size', type=int, help='采用场景车辆表的前 N 台车辆')
+            child.add_argument('--vehicle-mix', choices=('configured', 'omni', 'diff', 'mixed'),
+                               default='configured')
         else:
             child.add_argument('--scenario', type=Path, action='append')
             child.add_argument('--algorithms', choices=ALGORITHMS, nargs='+', default=list(ALGORITHMS))
@@ -222,10 +243,15 @@ def main(argv=None):
         except (OSError, ValueError) as error:
             print(f'批量实验输入或输出错误。{error}', file=sys.stderr)
             return 2
+    if not args.scenario and (args.fleet_size is not None or args.vehicle_mix != 'configured'):
+        raise SystemExit('--fleet-size 和 --vehicle-mix 需要指定 --scenario')
     seed = None
     if args.scenario:
         try:
             scene = load_scenario(args.scenario)
+            if args.fleet_size is not None or args.vehicle_mix != 'configured':
+                fleet = len(scene.vehicles) if args.fleet_size is None else args.fleet_size
+                scene = with_fleet(scene, fleet, args.vehicle_mix)
         except ValueError as error:
             print(f'场景导入失败。{error}', file=sys.stderr)
             return 2
@@ -234,7 +260,8 @@ def main(argv=None):
         scene = benchmark(seed=seed, width=args.width, height=args.height, fleet=args.fleet,
                           tasks=args.tasks, duration=args.duration, kind=args.kind, stress=args.stress)
     result = run_experiment(scene, args.algorithm or 'cdtr', args.output, ablation=args.ablation,
-                            horizon=args.horizon, seed=seed, replay=args.replay,
-                            diagnostics=args.diagnostics, coordination=not args.no_station_coordination)
+                            horizon=args.horizon, seed=seed, replay=args.replay or args.compact_replay,
+                            diagnostics=args.diagnostics, coordination=not args.no_station_coordination,
+                            compact_replay=args.compact_replay)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result['independent_validation'] else 1

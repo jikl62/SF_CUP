@@ -44,11 +44,26 @@ main{max-width:1560px;margin:auto;padding:2rem clamp(1rem,4vw,4rem) 4rem}
 .map-options input,.timeline input,input[type=range]{accent-color:var(--green)}
 .canvas-frame{background:#101513;height:clamp(300px,43vw,600px);position:relative}
 canvas{display:block;width:100%;height:100%}
+#map{cursor:grab;touch-action:pan-y}
+#map.dragging{cursor:grabbing}
+#map:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
+.map-controls,.map-cell{position:absolute;background:#181e1cf2;border:1px solid var(--line);border-radius:4px}
+.map-controls{display:flex;align-items:center;gap:.3rem;right:.7rem;top:.7rem;padding:.3rem;font-size:.8rem}
+.map-controls button{padding:.3rem .55rem}
+.map-controls output{text-align:center;min-width:3rem}
+.map-cell{left:.7rem;bottom:.7rem;max-width:calc(100% - 1.4rem);padding:.35rem .55rem;font-size:.78rem;pointer-events:none}
+.map-cell[hidden]{display:none}
+.vehicle-controls{display:flex;gap:.4rem;margin:.44rem 0}
+.vehicle-controls select{min-width:0;flex:1}
+button:disabled{cursor:default;opacity:.6}
 .legend{display:flex;gap:.9rem;padding:.7rem 1rem;flex-wrap:wrap;color:var(--muted);border-top:1px solid var(--line);font-size:.77rem}
 .legend span{display:flex;gap:.38rem;align-items:center}
 .legend i{display:inline-block;width:.63rem;height:.63rem;border-radius:2px}
-.pick{background:#497fff}
-.drop{background:#2b9970}
+.obstacle{background:#48534d}
+.pick{background:#3869d1}
+.drop{background:#278363}
+.card{background:#a6774e}
+.queue{background:#57466d}
 .omni{background:#cbe869}
 .diff{background:#65cbff}
 .load{background:#ffcf70}

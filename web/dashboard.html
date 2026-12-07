@@ -14,10 +14,10 @@
 </header>
 <main>
   <section class="page-title">
-    <div><h1>转笼中心 · 调度回放</h1><p id="scenario-name" aria-live="polite">选择 Python 导出的仿真轨迹</p></div>
+    <div><h1>多 AGV 调度回放</h1><p id="scenario-name" aria-live="polite">选择 Python 导出的仿真轨迹</p></div>
     <div class="actions">
       <button id="load-demo" type="button">合成实验</button>
-      <label class="file-button">导入轨迹 JSON<input id="file" type="file" accept=".json,application/json"></label>
+      <label class="file-button">导入本地回放<input id="file" type="file" accept=".json,application/json"></label>
     </div>
   </section>
   <div id="status" role="status">等待加载实验</div>
@@ -31,19 +31,29 @@
   </section>
   <section class="visual-grid">
     <div class="panel floor">
-      <div class="panel-head"><div><h2>场内交通</h2><p id="map-size">—</p></div><div class="map-options"><label><input id="heat" type="checkbox"> 拥堵热力</label><label><input id="paths" type="checkbox" checked> 所选车辆轨迹</label><label><input id="reservations" type="checkbox" checked> 未来预约</label></div></div>
+      <div class="panel-head"><div><h2>场内交通</h2><p id="map-size">—</p></div><div class="map-options"><label><input id="heat" type="checkbox"> 拥堵热力</label><label><input id="paths" type="checkbox" checked> 所选车辆轨迹</label><label><input id="starts" type="checkbox"> 车辆初态</label><label><input id="reservations" type="checkbox" checked> 未来预约</label></div></div>
       <div class="transport">
         <button id="previous" type="button" aria-label="上一帧">−1 秒</button><button id="play" type="button" class="play">▶ 播放</button><button id="next" type="button" aria-label="下一帧">+1 秒</button>
         <label class="time"><input id="timeline" type="range" min="0" value="0" max="0" aria-label="回放时间"><output id="time">0 / 0 秒</output></label>
         <label class="speed"><span class="sr-only">播放速度</span><select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="8">8×</option><option value="30">30×</option></select></label>
+        <button id="window-start" type="button" hidden>计量起点</button><button id="window-end" type="button" hidden>计量终点</button>
       </div>
-      <div class="canvas-frame"><canvas id="map" aria-label="仿真地图与车辆位置"></canvas></div>
-      <div class="legend"><span><i class="pick"></i>取笼点</span><span><i class="drop"></i>放笼点</span><span><i class="charger"></i>充电与等候格</span><span><i class="omni"></i>全向车</span><span><i class="diff"></i>差速车</span><span><i class="load"></i>载笼</span><span><i class="block"></i>路段冲突／故障</span><span><i class="reservation"></i>未来预约</span></div>
+      <div class="canvas-frame">
+        <canvas id="map" tabindex="0" aria-label="仿真地图与车辆位置，拖动或用方向键平移"></canvas>
+        <div class="map-controls" aria-label="地图视角">
+          <button id="map-minus" type="button" aria-label="缩小地图">−</button>
+          <output id="map-zoom">1×</output>
+          <button id="map-plus" type="button" aria-label="放大地图">＋</button>
+          <button id="map-fit" type="button">全图</button>
+        </div>
+        <output id="map-cell" class="map-cell" hidden></output>
+      </div>
+      <div class="legend"><span><i class="obstacle"></i>障碍格</span><span><i class="pick"></i>取笼点</span><span><i class="drop"></i>放笼点</span><span><i class="card"></i>发运卡位</span><span><i class="charger"></i>充电位</span><span><i class="queue"></i>充电等候格</span><span><i class="omni"></i>全向车</span><span><i class="diff"></i>差速车</span><span><i class="load"></i>载笼</span><span><i class="block"></i>路段冲突／故障</span><span><i class="reservation"></i>未来预约</span></div>
     </div>
     <aside class="panel detail">
       <div class="panel-head"><div><h2>车辆与订单</h2><p>点击地图中的车辆可定位</p></div></div>
       <div class="detail-content">
-        <label for="vehicle">车辆</label><select id="vehicle"><option value="">选择车辆</option></select>
+        <label for="vehicle">车辆</label><div class="vehicle-controls"><select id="vehicle"><option value="">选择车辆</option></select><button id="locate-vehicle" type="button" disabled>定位</button></div>
         <div id="vehicle-detail" class="inspector"><p>等待选择</p></div>
         <label for="task">订单</label><input id="task" type="search" placeholder="输入订单编号" list="task-list"><datalist id="task-list"></datalist>
         <div id="task-detail" class="inspector"><p>等待选择</p></div>
@@ -57,7 +67,7 @@
   <section class="panel comparison">
     <div class="panel-head"><div><h2>车队规模与算法对照</h2><p id="comparison-label">读取批量实验的 comparison.json</p></div><div class="actions"><button id="load-comparison" type="button">合成批量实验</button><label class="file-button">导入对照 JSON<input id="comparison-file" type="file" accept=".json,application/json"></label></div></div>
     <div id="fleet-graph" hidden><canvas id="fleet-chart" aria-label="各车型配置车队规模和平均计量窗吞吐的关系"></canvas><p>相同车数与车型组内的窗口吞吐均值。逐场景、算法和成本见下表。</p></div>
-    <div class="table-scroll"><table><thead><tr><th>场景</th><th>车辆</th><th>车型</th><th>算法</th><th>窗口完成</th><th>按时率</th><th>车队投入</th><th>运营成本</th></tr></thead><tbody id="comparison-body"><tr><td colspan="8">等待加载实验</td></tr></tbody></table></div>
+    <div class="table-scroll"><table><thead><tr><th>场景</th><th>车辆</th><th>车型</th><th>算法</th><th>窗口完成</th><th>按时率</th><th>车队投入</th><th>运营成本</th><th>验收</th></tr></thead><tbody id="comparison-body"><tr><td colspan="9">等待加载实验</td></tr></tbody></table></div>
   </section>
 </main>
 </body>

@@ -75,7 +75,26 @@ def load_grid(path: str | Path) -> Grid:
             if (drop not in dropoffs or not isinstance(card, str) or not card.strip()
                     or (cards and card not in cards)):
                 raise ValueError(f'无效的 D 点与 C 卡位关系: {drop!r}, {card!r}')
-        grid = Grid(width, height, blocked, pickups, dropoffs, chargers, queues, raw_cards)
+        exits = {}
+        for station, values in raw.get('charger_exits', {}).items():
+            location = _csv_point(*station.split(','))
+            if location in exits or location not in chargers:
+                raise ValueError(f'充电退出格的充电位无效或重复: {station}')
+            points = tuple(_point(point) for point in values)
+            if len(set(points)) != len(points) or any(
+                    abs(x - location[0]) + abs(y - location[1]) != 1 for x, y in points):
+                raise ValueError(f'充电退出格必须是相邻且不重复的格子: {station}')
+            exits[location] = points
+        charger_ids = {}
+        for station, name in raw.get('charger_ids', {}).items():
+            location = _csv_point(*station.split(','))
+            if location in charger_ids or location not in chargers or not isinstance(name, str) or not name.strip():
+                raise ValueError(f'无效的充电位编号: {station!r}, {name!r}')
+            charger_ids[location] = name
+        if len(set(charger_ids.values())) != len(charger_ids):
+            raise ValueError('充电位编号重复')
+        grid = Grid(width, height, blocked, pickups, dropoffs, chargers, queues, raw_cards, cards, exits,
+                    charger_ids)
         if width < 1 or height < 1:
             raise ValueError('地图宽高必须大于零')
         if any(not (0 <= x < width and 0 <= y < height) for x, y in blocked):
@@ -87,6 +106,7 @@ def load_grid(path: str | Path) -> Grid:
             raise ValueError('充电位与等候格存在重复或重叠')
         if any(not grid.free(point) for point in (
             *pickups.values(), *dropoffs.values(), *chargers, *queue_points,
+            *(p for seq in exits.values() for p in seq),
         )):
             raise ValueError('站点、充电位或等候格越界或位于障碍格')
         return grid

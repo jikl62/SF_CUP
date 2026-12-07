@@ -27,3 +27,11 @@ python3 -m http.server 8000 --bind 127.0.0.1
 `astar`、`sta`、`whca`、`cdtr` 可通过 `--algorithm` 选择。批量对照使用 `./scripts/run.sh matrix --help`，按统一地图、任务与车辆初态运行算法。
 
 自定义场景可用 `--scenario`，JSON 配置引用地图 JSON、任务 CSV 和车辆 CSV。单次运行保存 `metrics.json`、`validation.json`、`schedule.csv`、`cost.csv` 与压缩轨迹。诊断命令读取轨迹，再生成等待分析和逐车辆明细。 [场景输入样例](configs/example/scene.json)
+
+## 更新记录
+
+公开版增加了充电队列和可选退出格检查、完成后积压统计、地图设施和车辆初态查看、缩放与定位，以及紧凑回放。随附示例使用原有合成默认参数。 [研发状态与复现](docs/development_status.md)
+
+使用 `--compact-replay` 在运行时导出小体积网页回放。网页也能导入旧版 JSON。独立验收可以读取实验目录内的 `trajectory.jsonl.gz` 或 `replay.json`。自定义场景可用 `--fleet-size` 和 `--vehicle-mix` 选取车辆前缀及配置车型。
+
+地图可选的 `cards` 描述发运卡位，`charger_queues` 列出各站由近到远的排队格，`charger_exits` 列出可用的相邻退出格，`charger_ids` 提供地图显示名称。后三项使用 `"x,y"` 形式的充电站坐标作为键。

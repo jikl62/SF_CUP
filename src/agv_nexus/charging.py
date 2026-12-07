@@ -129,10 +129,28 @@ class ChargingEnergy:
         return self._charger_cache[diff]
 
     def nearest_charger(self, position, spec, heading, available_seconds):
-        """从一个多源距离场直接读取最近可达充电位。"""
+        """搜索最近可达充电位，并复用需要时建立的全图距离场。"""
         if not self.chargers or not self._free(position):
             return None
         diff = spec.kind == 'diff'
+        if not diff and diff not in self._charger_cache:
+            # 起步即处于充电区时，局部搜索即可取得精确距离，避免首步建立全图距离场。
+            bays = set(self.chargers)
+            reached = {position}
+            frontier = deque([position])
+            for distance in range(int(min(12, available_seconds + 1e-7)) + 1):
+                for _ in range(len(frontier)):
+                    point = frontier.popleft()
+                    if point in bays:
+                        return point, distance
+                    for neighbor in self._neighbors(point):
+                        if neighbor not in reached:
+                            reached.add(neighbor)
+                            frontier.append(neighbor)
+                if not frontier:
+                    return None
+            if available_seconds < 13 - 1e-7:
+                return None
         distances, closest = self._closest_field(diff)
         index = self._index(position) * (4 if diff else 1) + (heading if diff else 0)
         distance = distances[index]

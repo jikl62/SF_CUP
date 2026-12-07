@@ -69,7 +69,7 @@ class CellStats:
 
 
 class RunDiagnostics:
-    """每次只保留相邻两帧及统计状态，适用于压缩的正式逐秒轨迹。"""
+    """每次只保留相邻两帧及统计状态，适用于压缩的逐秒轨迹。"""
 
     def __init__(self, scenario: Scenario):
         self.scenario = scenario

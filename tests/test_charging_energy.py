@@ -40,6 +40,16 @@ class ChargingEnergyTest(unittest.TestCase):
         self.assertFalse(reserve.can_accept(vehicle.position, vehicle.heading, vehicle, (0, 0), (0, 1), 26, 100))
         self.assertIsNone(reserve.nearest_charger(vehicle.position, vehicle, vehicle.heading, 100))
 
+    def test_nearby_omni_bay_uses_exact_distance_without_building_full_field(self):
+        wall = frozenset((1, y) for y in range(3))
+        grid = Grid(20, 4, wall, chargers=((2, 0), (19, 3)))
+        vehicle = VehicleSpec('o', 'omni', (0, 0))
+        reserve = ChargingEnergy(grid)
+        args = vehicle.position, vehicle, vehicle.heading
+        self.assertIsNone(reserve.nearest_charger(*args, 7))
+        self.assertEqual(reserve.nearest_charger(*args, 8), ((2, 0), 8))
+        self.assertFalse(reserve._charger_cache)
+
     def test_unreachable_bay_is_bypassed_in_simulation(self):
         grid = Grid(8, 5, frozenset((2, y) for y in range(5)),
                     chargers=((1, 2), (7, 2)), charger_queues={(7, 2): ((6, 2),)})
@@ -64,3 +74,38 @@ class ChargingEnergyTest(unittest.TestCase):
         report = validate_trace(scene, without_charging.history)
         self.assertFalse(report.ok)
         self.assertTrue(any('派单时的电量不足' in error for error in report.errors))
+
+    def test_queue_head_wins_initial_tie_and_both_vehicles_exit_legally(self):
+        bay = (2, 1)
+        grid = Grid(5, 4, chargers=(bay,), charger_queues={bay: ((2, 2), (2, 3))},
+                    charger_exits={bay: ((2, 0), (1, 1))})
+        vehicles = (VehicleSpec('A', 'omni', (2, 3), soc=.19),
+                    VehicleSpec('B', 'diff', (2, 2), Direction.N, .19))
+        scene = Scenario('队首、队尾及差速退出', grid, vehicles, (), 3000, (0, 3000), charging=True)
+        sim = Simulation(scene, 'whca').run()
+        self.assertEqual([e['vehicle'] for e in sim.events if e['kind'] == 'charge_end'], ['B', 'A'])
+        report = validate_trace(scene, sim.history)
+        self.assertTrue(report.ok, report.errors)
+        for frame in sim.history:
+            for row in frame['vehicles']:
+                if row['motion'] == 'charge':
+                    self.assertLess(row['soc'], 1)
+        departure = next(i for i, (past, now) in enumerate(zip(sim.history, sim.history[1:]), 1)
+                         if past['vehicles'][1]['pos'] == list(bay) and now['vehicles'][1]['pos'] != list(bay))
+        sim.history[departure]['vehicles'][1]['pos'] = [3, 1]
+        report = validate_trace(scene, sim.history)
+        self.assertTrue(any('退出格' in error for error in report.errors))
+
+    def test_validator_rejects_queue_bypass(self):
+        bay = (2, 1)
+        grid = Grid(5, 4, chargers=(bay,), charger_queues={bay: ((2, 2), (2, 3))},
+                    charger_exits={bay: ((2, 0),)})
+        vehicles = (VehicleSpec('first', 'omni', (2, 2), soc=.19),
+                    VehicleSpec('late', 'omni', (3, 1), soc=.19))
+        scene = Scenario('排队校验', grid, vehicles, (), 1, (0, 1), charging=True)
+        rows = [dict(id=v.id, pos=list(v.position), heading=int(v.heading), kind=v.kind,
+                     soc=v.soc, task=None, loaded=False, motion='waiting') for v in vehicles]
+        frames = [dict(tick=0, vehicles=rows),
+                  dict(tick=1, vehicles=[rows[0], dict(rows[1], pos=list(bay), soc=.189931, motion='charge')])]
+        report = validate_trace(scene, frames)
+        self.assertTrue(any('先到先充' in error for error in report.errors))

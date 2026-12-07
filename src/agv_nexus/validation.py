@@ -84,6 +84,14 @@ class TraceValidator:
         self.headings = {}
         self.battery = {v.id: v.soc for v in self.vehicles.values()}
         self.charging = set()
+        self.charge_bays: dict[str, Coord] = {}
+        self.charge_waits: dict[str, tuple[Coord, tuple[int, int, str]]] = {}
+        grid = scenario.grid
+        self.charge_entries = {
+            point: (bay, rank if bay in grid.charger_exits else 0)
+            for bay, queue in grid.charger_queues.items()
+            for rank, point in enumerate(queue)
+        }
         self.charge_energy = ChargingEnergy(scenario.grid) if scenario.charging else None
         self.fault = set()
         self.closed = set()
@@ -195,11 +203,51 @@ class TraceValidator:
         if not self.scenario.charging:
             return
         self.charging = {vid for vid, row in records.items() if row.get('motion') == 'charge'}
+        grid = self.scenario.grid
+        for vid, bay in tuple(self.charge_bays.items()):
+            if positions.get(vid) != bay:
+                if self.battery[vid] < 1 - 1 / BATTERY_WORK_SECONDS - 1e-9:
+                    self._error(f'车辆 {vid} 未充满即离开充电位')
+                exits = grid.charger_exits.get(bay)
+                if exits and positions.get(vid) not in exits:
+                    self._error(f'车辆 {vid} 未使用规定的充电退出格')
+                del self.charge_bays[vid]
+            elif (vid not in self.charging and vid not in self.fault and bay not in self.closed
+                    and self.tick < self.scenario.duration and self.battery[vid] < 1 - 1e-9):
+                self._error(f'车辆 {vid} 在充满前停止充电')
+            if positions.get(vid) == bay and vid in self.task_by_vehicle:
+                self._error(f'车辆 {vid} 未离开充电位即接单')
+
+        next_waits = {}
+        for vid, position in positions.items():
+            if vid in self.charge_bays or vid in self.task_by_vehicle or self.battery[vid] >= LOW_SOC - 1e-9:
+                continue
+            previous = self.charge_waits.get(vid)
+            entry = self.charge_entries.get(position)
+            if entry is not None:
+                bay, rank = entry
+                next_waits[vid] = previous if previous and previous[0] == bay else (bay, (self.tick, rank, vid))
+            elif previous and position == previous[0]:
+                next_waits[vid] = previous  # 已从等待格移入充电位，保留最初的排队时刻。
+        self.charge_waits = next_waits
+        heads = {}
+        for bay, arrival in next_waits.values():
+            heads[bay] = min(heads.get(bay, arrival), arrival)
         for vid in self.charging:
-            if (positions.get(vid) not in self.scenario.grid.chargers or positions.get(vid) in self.closed
+            bay = positions.get(vid)
+            if (bay not in grid.chargers or bay in self.closed
                     or vid in self.fault
                     or vid in self.task_by_vehicle or vid in self.work):
                 self._error(f'车辆 {vid} 在不合法的位置或状态充电')
+                continue
+            if self.tick < self.scenario.duration and self.battery[vid] >= 1 - 1e-9:
+                self._error(f'车辆 {vid} 满电后仍执行充电动作')
+            if vid not in self.charge_bays:
+                head = heads.get(bay)
+                if head is not None and head[-1] != vid:
+                    self._error(f'车辆 {vid} 未按先到先充次序开始充电')
+                self.charge_bays[vid] = bay
+                self.charge_waits.pop(vid, None)
 
     def _event_position(self, event, positions, expected=None):
         vid = event.get('vehicle')
@@ -430,35 +478,47 @@ def main(argv=None):
     from pathlib import Path
 
     from .scenario_io import load_scenario
-    from .scenarios import benchmark
+    from .scenarios import benchmark, with_fleet
+    from .web_replay import replay_frames
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('trajectory', type=Path, help='回放 JSON 或轨迹 JSONL、JSONL.GZ 文件')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--scenario', type=Path)
     source.add_argument('--synthetic-run', type=Path, help='按合成实验的 run.json 重建对应输入')
+    parser.add_argument('--fleet-size', type=int, help='采用场景车辆表的前 N 台车辆')
+    parser.add_argument('--vehicle-mix', choices=('configured', 'omni', 'diff', 'mixed'), default='configured')
     parser.add_argument('--summary', type=Path, help='可选的完工时刻字典，用于逐单核对')
     args = parser.parse_args(argv)
+    if not args.scenario and (args.fleet_size is not None or args.vehicle_mix != 'configured'):
+        parser.error('--fleet-size 和 --vehicle-mix 需要指定 --scenario')
     completed = json.loads(args.summary.read_text(encoding='utf-8')) if args.summary else None
 
     def frames():
         path = args.trajectory
         if path.suffix == '.json':
             content = json.loads(path.read_text(encoding='utf-8'))
-            yield from (content['frames'] if isinstance(content, dict) else content)
+            yield from (replay_frames(content) if isinstance(content, dict) else content)
             return
         open_file = gzip.open if path.suffix == '.gz' else open
         with open_file(path, 'rt', encoding='utf-8') as stream:
             for line in stream:
                 yield json.loads(line)
 
-    if args.synthetic_run:
-        run = json.loads(args.synthetic_run.read_text(encoding='utf-8'))
-        if not run.get('synthetic_input'):
-            parser.error('run.json 未记录可复建的合成场景参数')
-        report = validate_trace(benchmark(**run['synthetic_input']), frames(), completed)
-    else:
-        report = validate_trace(load_scenario(args.scenario), frames(), completed)
+    try:
+        if args.synthetic_run:
+            run = json.loads(args.synthetic_run.read_text(encoding='utf-8'))
+            if not run.get('synthetic_input'):
+                parser.error('run.json 未记录可复建的合成场景参数')
+            scene = benchmark(**run['synthetic_input'])
+        else:
+            scene = load_scenario(args.scenario)
+            if args.fleet_size is not None or args.vehicle_mix != 'configured':
+                fleet = len(scene.vehicles) if args.fleet_size is None else args.fleet_size
+                scene = with_fleet(scene, fleet, args.vehicle_mix)
+        report = validate_trace(scene, frames(), completed)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        parser.exit(2, f'验收输入错误。{exc}\n')
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
     return 0 if report.passed else 1
 

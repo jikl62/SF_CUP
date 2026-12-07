@@ -9,3 +9,8 @@ data/results/check/
 data/results/performance/
 dist/
 logs/
+data/results/official-*/
+data/results/judge-*/
+data/results/release-*/
+*.pem
+*.key

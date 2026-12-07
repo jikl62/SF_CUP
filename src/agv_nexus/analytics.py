@@ -49,6 +49,10 @@ def summarize(sim, validation):
         'tail_completed': sum(tick > end for tick in completed.values()),
         'window_open_backlog': sum(t.release <= start < completed.get(t.id, float('inf')) for t in scene.tasks),
         'window_close_backlog': sum(t.release <= end < completed.get(t.id, float('inf')) for t in scene.tasks),
+        'final_backlog': sum(t.release <= scene.duration < completed.get(t.id, float('inf')) for t in scene.tasks),
+        'longest_completed_task_seconds': max(
+            (completed[t.id] - t.release for t in scene.tasks if t.id in completed), default=None,
+        ),
         'window_throughput_per_hour': round(count * 3600 / (end - start), 4),
         'mean_throughput_per_hour': round(len(completed) * 3600 / scene.duration, 4),
         'target_window_completed': scene.target,

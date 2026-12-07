@@ -1,4 +1,4 @@
-"""确定性仿真与正式实验唯一的数据记录入口。"""
+"""确定性仿真与轨迹记录。"""
 
 from collections import Counter, defaultdict
 from dataclasses import replace
@@ -6,7 +6,7 @@ from time import perf_counter
 
 from .charging import BATTERY_WORK_SECONDS, CHARGE_POWER_KW, LOW_SOC, ChargingEnergy
 from .dispatch import STRATEGIES, Strategy, select_order
-from .models import Coord, Order, Phase, Scenario, TimedAction, Vehicle
+from .models import DIRECTIONS, Coord, Direction, Order, Phase, Scenario, TimedAction, Vehicle
 from .planning import Planner, ReservationTable
 from .station_control import StationControl, idle_relief
 from .traffic import arbitrate, check_commit, distance, waiting_cycles
@@ -50,6 +50,9 @@ class Simulation:
         self.service_delay: dict[Coord, int] = {}
         self.move_delay: dict[Coord, int] = {}
         self.charging_energy = ChargingEnergy(self.grid) if scenario.charging else None
+        self.charge_arrivals = {}
+        self.charge_destinations = {}
+        self.charge_exiting = set()
         self.tick = 0
         self.events: list[dict] = []
         self.history: list[dict] = []
@@ -125,8 +128,10 @@ class Simulation:
                     if any(a.destination == event.position for a in vehicle.path):
                         vehicle.path.clear()
                     if event.kind == 'close' and vehicle.charge_goal == event.position:
-                        vehicle.charge_goal = None
                         vehicle.path.clear()
+                        if vehicle.position != event.position:
+                            vehicle.charge_goal = None
+                            self.charge_arrivals.pop(vehicle.spec.id, None)
                 self._event(event.kind, pos=event.position)
             else:
                 delays = self.service_delay if event.kind == 'service_delay' else self.move_delay
@@ -146,7 +151,7 @@ class Simulation:
         candidates = self.vehicles.values()
         if self.dispatch_limit is not None and ready:
             idle = [v for v in candidates if v.order is None and not v.fault and v.action is None
-                    and v.charge_goal is None]
+                    and v.charge_goal is None and v.spec.id not in self.charge_exiting]
             if not idle:
                 return
             pickups = tuple({o.spec.pickup for o in ready.values()
@@ -169,7 +174,7 @@ class Simulation:
             if not ready:
                 break
             if (vehicle.order is not None or vehicle.fault or vehicle.action is not None
-                    or vehicle.charge_goal is not None):
+                    or vehicle.charge_goal is not None or vehicle.spec.id in self.charge_exiting):
                 continue
             if self.charging_energy is not None and vehicle.soc < LOW_SOC:
                 continue
@@ -208,18 +213,49 @@ class Simulation:
             vehicle.parking = None
             vehicle.charge_goal = station
 
-    def _charge_destination(self, vehicle, occupants):
-        station = vehicle.charge_goal
-        if station is None:
-            return None
-        occupant = occupants.get(station)
-        waiting = self.grid.charger_queues.get(station, ())
-        if occupant in (None, vehicle.spec.id):
-            queued = [occupants[p] for p in waiting if p in occupants
-                      and self.vehicles[occupants[p]].charge_goal == station]
-            if not queued or vehicle.spec.id == queued[0]:
-                return station
-        return next((p for p in waiting if occupants.get(p) in (None, vehicle.spec.id)), None)
+    def _charge_targets(self, occupants):
+        requests = defaultdict(list)
+        for vehicle in self.vehicles.values():
+            station = vehicle.charge_goal
+            if station is not None and vehicle.position != station:
+                requests[station].append(vehicle)
+        targets = {}
+        for station, vehicles in requests.items():
+            if station in self.closed:
+                continue
+            queue = self.grid.charger_queues.get(station, ())
+            for vehicle in vehicles:
+                if vehicle.position not in queue:
+                    self.charge_arrivals.pop(vehicle.spec.id, None)
+            for rank, point in enumerate(queue):
+                vid = occupants.get(point)
+                if vid is not None and self.vehicles[vid].charge_goal == station:
+                    tie = rank if station in self.grid.charger_exits else 0
+                    self.charge_arrivals.setdefault(vid, (self.tick, tie, vid))
+            claimed = set()
+            ordered = sorted(vehicles, key=lambda v: self.charge_arrivals.get(
+                v.spec.id, (float('inf'), distance(v.position, station), v.spec.id),
+            ))
+            for vehicle in ordered:
+                if vehicle.fault:
+                    continue
+                vid = vehicle.spec.id
+                if (vid == ordered[0].spec.id and station not in occupants
+                        and (not queue or vehicle.position == queue[0])):
+                    targets[vid] = station
+                    continue
+                slots = queue[:queue.index(vehicle.position) + 1] if vehicle.position in queue else queue
+                target = next((p for p in slots if p not in claimed and p not in self.closed
+                               and occupants.get(p) in (None, vid)), None)
+                if target is not None:
+                    targets[vid] = target
+                    claimed.add(target)
+        for vid in self.charge_destinations.keys() | targets.keys():
+            if self.charge_destinations.get(vid) != targets.get(vid):
+                self.vehicles[vid].path.clear()
+                self.vehicles[vid].resume_at = self.tick
+        self.charge_destinations = targets
+        return targets
 
     def _task_goal(self, vehicle):
         if vehicle.order is None:
@@ -254,16 +290,45 @@ class Simulation:
         self._event(kind + '_start', vehicle, order, vehicle.position, duration=elapsed)
 
     def _settle(self):
+        occupants = None
+        exit_claims = set()
         for vehicle in self.vehicles.values():
             if vehicle.fault or vehicle.action is not None:
                 continue
+            vid = vehicle.spec.id
+            if vid in self.charge_exiting and vehicle.position != vehicle.charge_goal:
+                self.charge_exiting.remove(vid)
+                self.charge_arrivals.pop(vid, None)
+                vehicle.charge_goal = None
+                vehicle.parking = None
+                vehicle.motion = 'idle'
             if vehicle.charge_goal == vehicle.position:
+                if vehicle.position in self.closed:
+                    vehicle.motion = 'waiting'
+                    continue
                 if vehicle.soc < 1 - 1e-10:
                     vehicle.motion = 'charge'
                     continue
-                self._event('charge_end', vehicle, pos=vehicle.position)
-                vehicle.charge_goal = None
-                vehicle.parking = self._vacancy(vehicle)
+                if vid not in self.charge_exiting:
+                    self._event('charge_end', vehicle, pos=vehicle.position)
+                    self.charge_exiting.add(vid)
+                vehicle.motion = 'waiting'
+                exits = self.grid.charger_exits.get(vehicle.position, ())
+                if exits:
+                    if occupants is None:
+                        occupants = {v.position: v.spec.id for v in self.vehicles.values()}
+                    vehicle.parking = next((p for p in exits
+                                            if p not in occupants and p not in self.closed and p not in exit_claims), None)
+                    if vehicle.parking is None:
+                        for point in exits:
+                            if point in occupants and point not in self.closed:
+                                self._blocked_idle(self.vehicles[occupants[point]])
+                        vehicle.motion = 'waiting'
+                        continue
+                    exit_claims.add(vehicle.parking)
+                else:
+                    vehicle.parking = self._vacancy(vehicle, excluded=self.grid.charger_queues.get(vehicle.position, ()))
+                continue
             if vehicle.parking == vehicle.position:
                 vehicle.parking = None
             if vehicle.order is not None and vehicle.parking is None:
@@ -283,7 +348,8 @@ class Simulation:
             horizon = (self.horizon if vehicle.fault or vehicle.motion == 'charge' else 1)
             if vehicle.action is not None:
                 horizon = max(1, min(self.horizon, vehicle.action.end - self.tick))
-            if goals[vehicle.spec.id] is None and vehicle.action is None:
+            goal = goals[vehicle.spec.id]
+            if (goal is None or (vehicle.charge_goal is not None and goal == vehicle.position)) and vehicle.action is None:
                 horizon = self.horizon
             table.reserve_position(vehicle.position, self.tick, self.tick + horizon, owner=vehicle.spec.id)
             if vehicle.path:
@@ -315,6 +381,20 @@ class Simulation:
             hold = holds[vid] if vehicle.parking is None else 0
             if goal in self.closed or (self.scenario.charging and vehicle.soc <= 1e-10):
                 vehicle.resume_at = self.tick + 3
+                continue
+            if vehicle.charge_goal is not None and distance(vehicle.position, goal) == 1:
+                x, y = vehicle.position
+                heading = Direction(DIRECTIONS.index((goal[0] - x, goal[1] - y)))
+                if vehicle.spec.kind == 'diff' and vehicle.heading != heading:
+                    step = -1 if (heading - vehicle.heading) % 4 == 3 else 1
+                    action = TimedAction('turn', self.tick, self.tick + vehicle.spec.turn_seconds,
+                                         vehicle.position, vehicle.position, Direction((vehicle.heading + step) % 4))
+                else:
+                    action = TimedAction('move', self.tick, self.tick + 1, vehicle.position, goal, vehicle.heading)
+                if table.allows(action, vid):
+                    vehicle.path = [action]
+                    table.reserve_plan(vehicle.path, owner=vid)
+                    self.totals['plans'] += 1
                 continue
             fields = self.planner.distance_fields
             cold = fields is not None and goal not in fields.cache
@@ -454,11 +534,12 @@ class Simulation:
         goals = {}
         holds = {}
         dependencies = {}
+        charge_targets = self._charge_targets(occupants) if self.charging_energy is not None else {}
         for vehicle in priority:
             vid = vehicle.spec.id
             goal, hold = self._task_goal(vehicle)
             if vehicle.charge_goal is not None:
-                goal, hold = self._charge_destination(vehicle, occupants), 0
+                goal, hold = charge_targets.get(vid), 0
             if vehicle.parking is not None:
                 goal, hold = vehicle.parking, 0
             goals[vid], holds[vid] = goal, hold + self.service_delay.get(goal, 0)
@@ -482,7 +563,7 @@ class Simulation:
                 continue
             if vehicle.action is not None:
                 continue
-            if vehicle.charge_goal is not None and vehicle.position == vehicle.charge_goal:
+            if vehicle.charge_goal == vehicle.position and vehicle.motion == 'charge':
                 continue
             if not vehicle.path:
                 vehicle.motion = 'waiting' if goals[vid] is not None or vehicle.charge_goal or vid in self.staged else 'idle'

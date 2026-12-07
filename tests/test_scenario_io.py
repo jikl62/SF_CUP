@@ -54,6 +54,17 @@ class ScenarioImportTest(unittest.TestCase):
         self.assertEqual(scenario.vehicles[1].loading_seconds, 7)
         self.assertEqual(scenario.vehicles[0].soc, 0.75)
 
+    def test_charger_names_and_exits(self):
+        self.grid.update(charger_exits={'3,2': [[3, 1]]}, charger_ids={'3,2': 'bay-a'})
+        self.write_grid()
+        grid = self.load().grid
+        self.assertEqual(grid.charger_exits, {(3, 2): ((3, 1),)})
+        self.assertEqual(grid.charger_ids, {(3, 2): 'bay-a'})
+        self.grid['charger_exits']['3,2'] = [[0, 0]]
+        self.write_grid()
+        with self.assertRaisesRegex(ValueError, '退出格必须是相邻'):
+            self.load()
+
     def test_prefix_uses_file_order(self):
         self.assertEqual([vehicle.id for vehicle in self.load(fleet_size=1).vehicles], ['9'])
         with self.assertRaisesRegex(ValueError, '车数'):
