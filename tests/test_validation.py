@@ -97,6 +97,28 @@ class IndependentTraceTests(unittest.TestCase):
         self.assertEqual(1, report.late)
         self.assertTrue(any('运行结果的完成订单或完成时刻' in err for err in report.errors))
 
+    def test_malformed_frame_data_is_reported_without_an_exception(self):
+        for field, value, message in (
+            ('vehicles', None, '车辆记录应为数组'),
+            ('events', None, '事件记录应为数组'),
+            ('metrics', [1], '统计应为对象'),
+        ):
+            with self.subTest(field=field):
+                frames = frames_with_changes()
+                frames[2][field] = value
+                report = validate_trace(example_scene(), frames)
+                self.assertFalse(report.passed)
+                self.assertTrue(any(message in error for error in report.errors))
+        frames = frames_with_changes()
+        frames[2] = None
+        self.assertIn('t=2: 轨迹帧应为对象', validate_trace(example_scene(), frames).errors)
+
+    def test_event_tick_requires_an_integer(self):
+        frames = frames_with_changes()
+        frames[0]['events'][0]['tick'] = False
+        report = validate_trace(example_scene(), frames)
+        self.assertIn('t=0: 事件时刻或类型错误', report.errors)
+
     def test_charge_must_use_a_charging_bay_and_follow_power_rate(self):
         scene = Scenario('充电校验', Grid(2, 1, chargers=((1, 0),)), (
             VehicleSpec('charge', 'omni', (1, 0), soc=0.15),

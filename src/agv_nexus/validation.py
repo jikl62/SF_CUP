@@ -116,7 +116,11 @@ class TraceValidator:
         headings = {}
         records = {}
         occupants: dict[Coord, list[str]] = defaultdict(list)
-        for row in frame.get('vehicles', ()):
+        rows = frame.get('vehicles', ())
+        if not isinstance(rows, (list, tuple)):
+            self._error('帧内车辆记录应为数组')
+            rows = ()
+        for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get('id'), str):
                 self._error('车辆记录格式无效')
                 continue
@@ -401,14 +405,22 @@ class TraceValidator:
         """核验单帧。位置为时刻 t；当前帧的动作影响 t+1。"""
         self.tick += 1
         self.report.frames += 1
+        if not isinstance(frame, dict):
+            self._error('轨迹帧应为对象')
+            return
         if type(frame.get('tick')) is not int or frame['tick'] != self.tick:
             self._error('轨迹时刻不连续或单位错误')
         positions, headings, records = self._read_vehicles(frame)
         self._motion(positions, headings)
         self._battery(positions, records)
         events = []
-        for event in frame.get('events', ()):
-            if not isinstance(event, dict) or event.get('tick') != self.tick or not isinstance(event.get('kind'), str):
+        raw_events = frame.get('events', ())
+        if not isinstance(raw_events, (list, tuple)):
+            self._error('帧内事件记录应为数组')
+            raw_events = ()
+        for event in raw_events:
+            if (not isinstance(event, dict) or type(event.get('tick')) is not int
+                    or event['tick'] != self.tick or not isinstance(event.get('kind'), str)):
                 self._error('事件时刻或类型错误')
             else:
                 events.append(event)
@@ -446,7 +458,9 @@ class TraceValidator:
             if row.get('phase', phase) != phase:
                 self._error(f'车辆 {vid} 的业务阶段与订单或取放笼动作不一致')
         metrics = frame.get('metrics', {})
-        if metrics and (metrics.get('completed') != len(self.report.completed)
+        if not isinstance(metrics, dict):
+            self._error('帧内统计应为对象')
+        elif metrics and (metrics.get('completed') != len(self.report.completed)
                         or metrics.get('backlog') != len(self.released) - len(self.report.completed)):
             self._error('帧内完成量或积压量不符合订单守恒')
         self.positions, self.headings = positions, headings
