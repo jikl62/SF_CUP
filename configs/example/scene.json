@@ -1,0 +1,10 @@
+{
+  "name": "双工位示例",
+  "source": "manual",
+  "map": "grid.json",
+  "tasks": "tasks.csv",
+  "vehicles": "vehicles.csv",
+  "duration": 80,
+  "window": [0, 80],
+  "target": 2
+}

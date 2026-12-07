@@ -1,0 +1,29 @@
+{
+  "schema": "sf-agv-nexus/2",
+  "horizon": 24,
+  "seed": 42,
+  "python": "3.10.12",
+  "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35",
+  "map_sha256": "9d94c6a90c293e661c330f1cb618f00e1463285a0c02a8e2e65d8d7aa270b927",
+  "tasks_sha256": "8e9b056f10f9d0217d5eafd132dd849b0b42efffefba8a8d98a2155e69566187",
+  "vehicles_sha256": "dd68feee30723dbe4af98aeedc2a57a8552d5071ea74f97bba99a949a1737baf",
+  "events_sha256": "7d40bf33da23abdf69cc36d2d131a2a2e15886a950a2eda67c6b2faf0ad3811e",
+  "source": "synthetic",
+  "scene": "benchmark-42-10-mixed-combined",
+  "algorithm": "cdtr",
+  "ablation": "full",
+  "verify_state": true,
+  "charging": false,
+  "diagnostics": false,
+  "station_coordination": true,
+  "synthetic_input": {
+    "seed": 42,
+    "width": 28,
+    "height": 18,
+    "fleet": 10,
+    "tasks": 12,
+    "duration": 200,
+    "kind": "mixed",
+    "stress": "combined"
+  }
+}
