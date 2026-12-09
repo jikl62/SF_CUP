@@ -1,10 +1,16 @@
+from contextlib import redirect_stderr
 from dataclasses import replace
+import gzip
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from src.agv_nexus.engine import Simulation
 
 from src.agv_nexus.models import Grid, Scenario, ScenarioEvent, TaskSpec, VehicleSpec
-from src.agv_nexus.validation import TraceValidator, validate_trace
+from src.agv_nexus.validation import TraceValidator, main, validate_trace
 
 
 def example_scene():
@@ -118,6 +124,36 @@ class IndependentTraceTests(unittest.TestCase):
         frames[0]['events'][0]['tick'] = False
         report = validate_trace(example_scene(), frames)
         self.assertIn('t=0: 事件时刻或类型错误', report.errors)
+
+    def test_invalid_event_fields_report_a_validation_failure(self):
+        for kind, fields in (('released', {'task': []}), ('turn_end', {'vehicle': {}}),
+                             ('service_delay', {'value': True})):
+            with self.subTest(kind=kind):
+                frames = frames_with_changes()
+                frames[0]['events'].append(dict(tick=0, kind=kind, **fields))
+                report = validate_trace(example_scene(), frames)
+                self.assertFalse(report.passed)
+                self.assertIn('t=0: 事件字段格式错误', report.errors)
+
+    def test_cli_rejects_duplicate_json_fields_and_truncated_gzip(self):
+        config = Path(__file__).resolve().parents[1] / 'configs/example/scene.json'
+        with TemporaryDirectory() as scratch:
+            trajectory = Path(scratch) / 'trajectory.jsonl'
+            skeleton = json.dumps(frames_with_changes()[0], ensure_ascii=False)
+            trajectory.write_text('{"tick": 0, ' + skeleton[1:] + '\n', encoding='utf-8')
+            errors = StringIO()
+            with redirect_stderr(errors), self.assertRaises(SystemExit) as caught:
+                main([str(trajectory), '--scenario', str(config)])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn('轨迹第 1 行：JSON 字段重复: tick', errors.getvalue())
+
+            trajectory = trajectory.with_suffix('.jsonl.gz')
+            trajectory.write_bytes(gzip.compress((skeleton + '\n').encode())[:-8])
+            errors = StringIO()
+            with redirect_stderr(errors), self.assertRaises(SystemExit) as caught:
+                main([str(trajectory), '--scenario', str(config)])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn('验收输入错误', errors.getvalue())
 
     def test_charge_must_use_a_charging_bay_and_follow_power_rate(self):
         scene = Scenario('充电校验', Grid(2, 1, chargers=((1, 0),)), (

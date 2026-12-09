@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from .charging import BATTERY_WORK_SECONDS, CHARGE_POWER_KW, LOW_SOC, ChargingEnergy
 from .models import Coord, Scenario
 
+INPUT_EVENTS = frozenset(('fault', 'recover', 'close', 'open', 'service_delay', 'move_delay'))
+
 
 @dataclass
 class ValidationReport:
@@ -374,9 +376,8 @@ class TraceValidator:
         if set(released) != required or len(released) != len(required):
             self._error('释放事件与场景订单的释放时刻不一致')
         self.released.update(required)
-        input_kinds = ('fault', 'recover', 'close', 'open', 'service_delay', 'move_delay')
         observed = [(e['kind'], e.get('vehicle'), _position(e.get('pos')) if 'pos' in e else None,
-                     e.get('value')) for e in events if e['kind'] in input_kinds]
+                     e.get('value')) for e in events if e['kind'] in INPUT_EVENTS]
         required_events = []
         changed_grid = False
         for event in self.external.get(self.tick, ()):
@@ -401,6 +402,25 @@ class TraceValidator:
         if changed_grid and self.charge_energy is not None:
             self.charge_energy = ChargingEnergy(self.scenario.grid, self.closed)
 
+    def _read_events(self, frame):
+        raw_events = frame.get('events', ())
+        if not isinstance(raw_events, (list, tuple)):
+            self._error('帧内事件记录应为数组')
+            return []
+        events = []
+        for event in raw_events:
+            if (not isinstance(event, dict) or type(event.get('tick')) is not int
+                    or event['tick'] != self.tick or not isinstance(event.get('kind'), str)):
+                self._error('事件时刻或类型错误')
+            elif (any(event.get(key) is not None and not isinstance(event[key], str)
+                      for key in ('task', 'vehicle'))
+                  or (event['kind'] in INPUT_EVENTS and event.get('value') is not None
+                      and type(event['value']) is not int)):
+                self._error('事件字段格式错误')
+            else:
+                events.append(event)
+        return events
+
     def consume(self, frame):
         """核验单帧。位置为时刻 t；当前帧的动作影响 t+1。"""
         self.tick += 1
@@ -413,17 +433,7 @@ class TraceValidator:
         positions, headings, records = self._read_vehicles(frame)
         self._motion(positions, headings)
         self._battery(positions, records)
-        events = []
-        raw_events = frame.get('events', ())
-        if not isinstance(raw_events, (list, tuple)):
-            self._error('帧内事件记录应为数组')
-            raw_events = ()
-        for event in raw_events:
-            if (not isinstance(event, dict) or type(event.get('tick')) is not int
-                    or event['tick'] != self.tick or not isinstance(event.get('kind'), str)):
-                self._error('事件时刻或类型错误')
-            else:
-                events.append(event)
+        events = self._read_events(frame)
         heading_changes = {event.get('vehicle') for event in events if event['kind'] == 'turn_end'}
         for vid, heading in headings.items():
             if vid in self.headings and heading != self.headings[vid] and vid not in heading_changes:
@@ -491,7 +501,7 @@ def main(argv=None):
     import json
     from pathlib import Path
 
-    from .scenario_io import load_scenario
+    from .scenario_io import _unique_object, load_scenario
     from .scenarios import benchmark, with_fleet
     from .web_replay import replay_frames
 
@@ -506,22 +516,25 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.scenario and (args.fleet_size is not None or args.vehicle_mix != 'configured'):
         parser.error('--fleet-size 和 --vehicle-mix 需要指定 --scenario')
-    completed = json.loads(args.summary.read_text(encoding='utf-8')) if args.summary else None
-
     def frames():
         path = args.trajectory
         if path.suffix == '.json':
-            content = json.loads(path.read_text(encoding='utf-8'))
+            content = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_object)
             yield from (replay_frames(content) if isinstance(content, dict) else content)
             return
         open_file = gzip.open if path.suffix == '.gz' else open
         with open_file(path, 'rt', encoding='utf-8') as stream:
-            for line in stream:
-                yield json.loads(line)
+            for number, line in enumerate(stream, 1):
+                try:
+                    yield json.loads(line, object_pairs_hook=_unique_object)
+                except ValueError as exc:
+                    raise ValueError(f'轨迹第 {number} 行：{exc}') from exc
 
     try:
+        completed = (json.loads(args.summary.read_text(encoding='utf-8'), object_pairs_hook=_unique_object)
+                     if args.summary else None)
         if args.synthetic_run:
-            run = json.loads(args.synthetic_run.read_text(encoding='utf-8'))
+            run = json.loads(args.synthetic_run.read_text(encoding='utf-8'), object_pairs_hook=_unique_object)
             if not run.get('synthetic_input'):
                 parser.error('run.json 未记录可复建的合成场景参数')
             scene = benchmark(**run['synthetic_input'])
@@ -531,7 +544,7 @@ def main(argv=None):
                 fleet = len(scene.vehicles) if args.fleet_size is None else args.fleet_size
                 scene = with_fleet(scene, fleet, args.vehicle_mix)
         report = validate_trace(scene, frames(), completed)
-    except (OSError, KeyError, TypeError, ValueError) as exc:
+    except (EOFError, OSError, KeyError, TypeError, ValueError) as exc:
         parser.exit(2, f'验收输入错误。{exc}\n')
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
     return 0 if report.passed else 1

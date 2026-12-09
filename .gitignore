@@ -12,5 +12,6 @@ logs/
 data/results/official-*/
 data/results/judge-*/
 data/results/release-*/
+reports/teacher_demo/
 *.pem
 *.key
